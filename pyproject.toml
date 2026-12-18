@@ -1,0 +1,19 @@
+[project]
+name = "omni-bizy"
+version = "0.3.0"
+description = "omni-bizy — every BizyAir model, speaking OpenAI and Gemini (pure aiohttp)"
+requires-python = ">=3.11"
+dependencies = ["aiohttp>=3.10,<4", "PyYAML>=6"]
+
+[project.scripts]
+omni-bizy = "omni_bizy.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.package-dir]
+"" = "src"
+
+[tool.setuptools.packages.find]
+where = ["src"]
