@@ -26,8 +26,7 @@ CASES: dict[str, Case] = {
     "minimax-h3-official/reference-to-video": Case(
         "minimax-h3-official/reference-to-video", "openai-multimodal-video"),
     "minimax-h3-lora-channel/reference-to-video": Case(
-        "minimax-h3-lora-channel/reference-to-video", "openai-multimodal-video",
-        audio_with_ref_video=True),
+        "minimax-h3-lora-channel/reference-to-video", "openai-multimodal-video"),
 }
 
 
