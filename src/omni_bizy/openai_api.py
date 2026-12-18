@@ -19,6 +19,29 @@ def _err(err: GatewayError) -> JSONResponse:
     return JSONResponse(err.to_openai(), status_code=err.status)
 
 
+_VIDEO_EDIT_RETRY_PREFIX = "参考视频中的运镜与光影氛围，创作一段新的视频："
+
+
+def _video_jobs(state) -> dict:
+    jobs = getattr(state, "video_jobs", None)
+    if jobs is None:
+        jobs = {}
+        state.video_jobs = jobs
+    return jobs
+
+
+def _video_redirects(state) -> dict:
+    redirects = getattr(state, "video_redirects", None)
+    if redirects is None:
+        redirects = {}
+        state.video_redirects = redirects
+    return redirects
+
+
+def _is_seedance_edit_failure(message: str) -> bool:
+    return "identified your task as video editing" in message and "must be -1" in message
+
+
 async def _media_url(pipe: Pipeline, url: str) -> str:
     if url.startswith(("http://", "https://")):
         return url
@@ -319,14 +342,37 @@ async def _create_video(pipe: Pipeline, spec, fields: dict, media: dict) -> str:
     async with pipe.monitor.slot(pipe.key):
         rid = await pipe.client.create_task(pipe.key, spec.endpoint, params)
     pipe.monitor.begin(rid, pipe.key, spec.endpoint, "video")
+    _video_jobs(pipe.state)[rid] = {"endpoint": spec.endpoint, "params": params}
+    return rid
+
+
+async def _retry_video_edit(pipe: Pipeline, job: dict) -> str | None:
+    params = dict(job["params"])
+    prompt = str(params.get("prompt") or "")
+    if not prompt:
+        return None
+    params["prompt"] = _VIDEO_EDIT_RETRY_PREFIX + prompt
+    async with pipe.monitor.slot(pipe.key):
+        rid = await pipe.client.create_task(pipe.key, job["endpoint"], params)
+    pipe.monitor.begin(rid, pipe.key, job["endpoint"], "video")
+    _video_jobs(pipe.state)[rid] = {"endpoint": job["endpoint"], "params": params}
     return rid
 
 
 @router.get("/v1/videos/{rid}")
 async def videos_get(request: Request, rid: str):
     pipe = Pipeline(request)
-    data = await pipe.client.get_task(pipe.key, rid)
+    redirects = _video_redirects(pipe.state)
+    target = redirects.get(rid, rid)
+    data = await pipe.client.get_task(pipe.key, target)
     status = str(data.get("status") or "")
+    message = str(data.get("message") or "")
+    if status in ("Failed", "Canceled") and rid not in redirects and _is_seedance_edit_failure(message):
+        job = _video_jobs(pipe.state).get(target)
+        retry_rid = await _retry_video_edit(pipe, job) if job else None
+        if retry_rid:
+            redirects[rid] = retry_rid
+            return {"id": rid, "status": "pending"}
     state = {"Success": "done", "Failed": "failed", "Canceled": "failed"}.get(status, "pending")
     payload: dict[str, Any] = {"id": rid, "status": state}
     if state == "done":
@@ -334,13 +380,14 @@ async def videos_get(request: Request, rid: str):
         payload.update(video_url=url, url=url, result_url=url,
                        video={"url": url, "respect_moderation": True})
     if state == "failed":
-        payload["error"] = {"message": str(data.get("message") or "video task failed")}
+        payload["error"] = {"message": message or "video task failed"}
     return payload
 
 
 @router.get("/v1/videos/{rid}/content")
 async def videos_content(request: Request, rid: str):
     pipe = Pipeline(request)
+    rid = _video_redirects(pipe.state).get(rid, rid)
     data = await pipe.client.get_task(pipe.key, rid)
     url = first_output_url(data, "videos", "audios", "images")
     if not url:
