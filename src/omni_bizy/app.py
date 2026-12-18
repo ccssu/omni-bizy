@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from . import __version__
+from .case import CaseRuntime
 from .config import Config
 from .core import GatewayError, ModelZooClient, Registry, TaskMonitor, is_google_path
 from . import google_api, openai_api
@@ -38,6 +39,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         app.state.modelzoo = ModelZooClient(app.state.session, config.api_base,
                                             config.poll_intervals)
         app.state.monitor = TaskMonitor(config.global_slots, config.per_key_slots)
+        app.state.cases = CaseRuntime(config.case_cache_path)
         app.state.gc_task = asyncio.create_task(app.state.monitor.gc_loop())
         logger.info("omni-bizy %s ready on %s:%d", __version__, config.host, config.port)
 

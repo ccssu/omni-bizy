@@ -517,15 +517,25 @@ def resolve_model(catalog: dict[str, EndpointSpec], model_id: str,
 
 
 def build_params(spec: EndpointSpec, fields: dict[str, Any],
-                 media: dict[str, list[str]] | None = None) -> dict[str, Any]:
+                 media: dict[str, list[str]] | None = None,
+                 case: Case | None = None) -> dict[str, Any]:
     params: dict[str, Any] = {}
+    routed = {bucket: None for bucket in (media or {})}
+    if case is not None and "audios" in media and "videos" in media:
+        for name in case.audio_fields(True):
+            if name in spec.properties:
+                routed["audios"] = name
+                break
     for bucket, urls in (media or {}).items():
         urls = [u for u in urls if u]
         if not urls:
             continue
         ftype = "images" if bucket in ("images", "first_frame", "last_frame") else (
             "audios" if bucket == "audios" else "videos")
-        name = next((n for n in MEDIA.get(bucket, ()) if n in spec.properties), None) \
+        candidates = list(MEDIA.get(bucket, ()))
+        if routed.get(bucket):
+            candidates.insert(0, routed[bucket])
+        name = next((n for n in candidates if n in spec.properties), None) \
             or next((n for n, p in spec.properties.items()
                      if (p or {}).get("x-field-type") == ftype and n not in params), None)
         if name:
@@ -673,6 +683,7 @@ class Pipeline:
         self.client: ModelZooClient = self.state.modelzoo
         self.monitor: TaskMonitor = self.state.monitor
         self.registry: Registry = self.state.registry
+        self.cases = self.state.cases
         self.config: Config = self.state.config
 
     async def catalog(self) -> dict[str, EndpointSpec]:
