@@ -5,12 +5,10 @@ import json
 import time
 from typing import Any
 
-from aiohttp import ClientTimeout
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .core import (GatewayError, Pipeline, extract_media, first_output_url, guess_mime,
-                   upload_bytes)
+from .core import GatewayError, Pipeline, extract_media, first_output_url, upload_bytes
 
 router = APIRouter()
 
@@ -72,27 +70,6 @@ def _image_config(config: Any) -> dict[str, Any]:
     if isinstance(size, str):
         out["resolution"] = size.lower()
     return out
-
-
-def _pick_file(files: dict, blob_fields: tuple[str, ...] = ("image", "input_reference", "file", "audio")
-               ) -> tuple[bytes | None, str]:
-    for field in blob_fields:
-        upload = files.get(field)
-        if upload is not None:
-            return upload
-    return None, ""
-
-
-async def _read_multipart_files(request: Request, fields: tuple[str, ...]) -> dict[str, tuple[bytes, str]]:
-    files: dict[str, tuple[bytes, str]] = {}
-    if request.headers.get("content-type", "").startswith("multipart/form-data"):
-        reader = await request.form()
-        for field in fields:
-            for value in reader.getlist(field):
-                if hasattr(value, "read"):
-                    blob = await value.read()
-                    files.setdefault(field, (blob, value.filename or f"{field}.bin"))
-    return files
 
 
 @router.get("/v1/models")

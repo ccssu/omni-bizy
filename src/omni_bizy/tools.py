@@ -1,14 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import sys
 
-import aiohttp
-
 from .config import Config
-from .core import GatewayError, ModelZooClient, key_from_env, one_session, upload_file
+from .core import ModelZooClient, key_from_env, one_session, upload_file
 
 
 def _cli_main(upload: bool) -> int:

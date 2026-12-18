@@ -308,14 +308,6 @@ def guess_mime(filename: str) -> str:
         else "application/octet-stream"
 
 
-def ext_for_mime(mime: str) -> str:
-    mapped = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp",
-              "video/mp4": ".mp4", "video/webm": ".webm", "audio/mpeg": ".mp3",
-              "audio/wav": ".wav", "audio/flac": ".flac", "audio/mp4": ".m4a",
-              "audio/aac": ".aac", "audio/ogg": ".ogg"}
-    return mapped.get(mime.split(";")[0].strip(), ".bin")
-
-
 @dataclass
 class EndpointSpec:
     endpoint: str
