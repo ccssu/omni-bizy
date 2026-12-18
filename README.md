@@ -38,3 +38,18 @@ python -m omni_bizy.tools.query_task <rid>    # 查询上游任务状态（--jso
 ```
 
 可选配置：工作目录放 `config.json`（不入库，同名字段覆盖默认值，dict 字段合并），不放即用内置默认；字段见 `src/omni_bizy/config.py`。上游契约见各模型页 `…/llms.txt`。
+
+## 在 infinite-canvas 中使用 Gemini（Google）协议
+
+画布添加模型后默认调用方式为 OpenAI 协议脚本（`openai-image` / `openai-video` / `openai-text` / `openai-chat-audio`），
+只有名称含 gemini / nano-banana 的图片模型默认用 `gemini-image`；渠道的「列表格式」只是拉取模型列表的接口，不改变调用协议。
+
+要走网关的 Google/Gemini 协议（`/v1beta/*`），在「渠道 → 模型 → 选择调用方式」里手动选择对应脚本：
+
+| 画布脚本 | 网关端点 |
+| --- | --- |
+| Gemini 协议生图 (`gemini-image`) | `POST /v1beta/models/{model}:generateContent`（`responseModalities:["TEXT","IMAGE"]` → `inlineData` base64） |
+| Gemini 协议文本 (`gemini-text`) | `POST /v1beta/models/{model}:streamGenerateContent?alt=sse` |
+| Gemini 协议视频 (`gemini-video`) | `POST /v1beta/models/{model}:predictLongRunning` + `GET /v1beta/{id}` |
+
+`GET /v1beta/models`（`x-goog-api-key`）返回与 `GET /v1/models` 相同的 265 个模型。
