@@ -1,1 +1,0 @@
-https://www.bizyair.ai/modelzoo/pixverse-v7-official/text-to-video/llms.txt?lang=python

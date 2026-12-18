@@ -37,4 +37,4 @@ python -m omni_bizy.tools.query_task <rid>    # 查询上游任务状态（--jso
 ```bash
 ```
 
-`config.json`（可省略，内置同值默认）：`expose_categories` 暴露类目、并发上限、轮询间隔/超时、模型别名 `aliases`、失败回退白名单。详见 [DESIGN.md](DESIGN.md)；上游契约见各模型页 `…/llms.txt`。
+可选配置：工作目录放 `config.json`（不入库，同名字段覆盖默认值，dict 字段合并），不放即用内置默认；字段见 `src/omni_bizy/config.py`。上游契约见各模型页 `…/llms.txt`。

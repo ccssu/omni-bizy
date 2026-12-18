@@ -4,3 +4,9 @@ __pycache__/
 .omo/
 dist/
 *.egg-info/
+/DESIGN.md
+/todo.md
+/llm_tmp.txt
+/bizyair2openai.py
+/bizyair2openai_aiohttp.py
+/config.json
