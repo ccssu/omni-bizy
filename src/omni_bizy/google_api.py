@@ -79,8 +79,9 @@ async def _enter(request: Request, model_path: str) -> tuple[Pipeline, Any, dict
 async def models(request: Request):
     pipe = Pipeline(request)
     catalog = await pipe.catalog()
-    return {"models": [{"name": f"models/{ep}", "modality": spec.modality}
-                       for ep, spec in sorted(catalog.items())]}
+    return {"models": [{"name": f"models/{ep}", "modality": spec.modality,
+                        "protocols": list(spec.protocols)}
+                       for ep, spec in sorted(catalog.items()) if "google" in spec.protocols]}
 
 
 @router.post("/v1beta/models/{model_path:path}:generateContent")

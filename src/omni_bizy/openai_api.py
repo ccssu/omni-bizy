@@ -76,9 +76,11 @@ def _image_config(config: Any) -> dict[str, Any]:
 async def models(request: Request):
     pipe = Pipeline(request)
     catalog = await pipe.catalog()
-    return {"object": "list", "data": [{"id": ep, "object": "model", "owned_by": "bizyair",
-                                       "category": spec.category, "modality": spec.modality}
-                                       for ep, spec in sorted(catalog.items())]}
+    return {"object": "list", "data": [
+        {"id": ep, "object": "model", "owned_by": "bizyair",
+         "category": spec.category, "modality": spec.modality,
+         "protocols": list(spec.protocols)}
+        for ep, spec in sorted(catalog.items()) if "openai" in spec.protocols]}
 
 
 @router.post("/v1/images/generations")

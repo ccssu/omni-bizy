@@ -317,9 +317,47 @@ class EndpointSpec:
     required: set[str] = field(default_factory=set)
     model_name: str = ""
     display_name: str = ""
+    protocols: tuple[str, ...] = ()
 
     def llms_url(self) -> str:
         return f"https://www.bizyair.ai/modelzoo/{self.endpoint}/llms.txt"
+
+
+
+_PROBE_IMAGE = "https://probe.invalid/1.png"
+_PROBE_MEDIA_IMAGES = {"images": [_PROBE_IMAGE]}
+_PROBE_MEDIA_ALL = {"images": [_PROBE_IMAGE], "first_frame": [_PROBE_IMAGE],
+                    "last_frame": [_PROBE_IMAGE], "videos": ["https://probe.invalid/v.mp4"],
+                    "audios": ["https://probe.invalid/a.wav"]}
+
+
+def _probe(protocol: str, spec: EndpointSpec) -> tuple[dict, dict | None]:
+    if spec.modality == "image":
+        if protocol == "openai":
+            return {"prompt": "x", "size": "1024x1024"}, _PROBE_MEDIA_IMAGES
+        return {"prompt": "x", "aspect_ratio": "1:1", "resolution": "1k"}, _PROBE_MEDIA_IMAGES
+    if spec.modality == "chat":
+        return {"prompt": "x"}, _PROBE_MEDIA_IMAGES
+    if spec.modality == "video":
+        fields = {"prompt": "x", "seconds": 5, "ratio": "16:9"}
+        fields["resolution_name" if protocol == "openai" else "resolution"] = "720p"
+        return fields, _PROBE_MEDIA_ALL
+    if spec.category == "Text to Speech":
+        return {"input": "x", "voice": "alloy" if protocol == "openai" else "x",
+                "speed": 1, "response_format": "mp3"}, None
+    return {"language": "EN"}, {"audios": ["https://probe.invalid/a.wav"]}
+
+
+def protocols_for(spec: EndpointSpec) -> tuple[str, ...]:
+    supported = []
+    for protocol in ("openai", "google"):
+        fields, media = _probe(protocol, spec)
+        try:
+            build_params(spec, fields, media)
+            supported.append(protocol)
+        except GatewayError:
+            pass
+    return tuple(supported)
 
 
 def parse_catalog(text: str, config) -> dict[str, EndpointSpec]:
@@ -342,6 +380,7 @@ def parse_catalog(text: str, config) -> dict[str, EndpointSpec]:
             required=set((schema or {}).get("required") or []),
             model_name=str(entry.get("model_name") or ""),
             display_name=str(entry.get("display_name") or ""))
+        spec.protocols = protocols_for(spec)
         catalog[endpoint] = spec
     return catalog
 
@@ -408,6 +447,8 @@ class Registry:
                                     set(item.get("required") or []),
                                     str(item.get("model_name") or ""),
                                     str(item.get("display_name") or ""))
+                spec.protocols = (tuple(item["protocols"]) if isinstance(item.get("protocols"), list)
+                                  else protocols_for(spec))
                 catalog[spec.endpoint] = spec
         return catalog or None
 
@@ -416,7 +457,8 @@ class Registry:
                    "endpoints": [
                        {"endpoint": s.endpoint, "category": s.category, "modality": s.modality,
                         "model_name": s.model_name, "display_name": s.display_name,
-                        "properties": s.properties, "required": sorted(s.required)}
+                        "properties": s.properties, "required": sorted(s.required),
+                        "protocols": list(s.protocols)}
                        for s in catalog.values()]}
         try:
             os.makedirs(os.path.dirname(self._disk_path) or ".", exist_ok=True)
@@ -534,7 +576,7 @@ def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any],
     if enum and value not in enum:
         fallback = _default(spec, key)
         logger.info("%s: %s=%r not allowed (allowed: %s); using %r",
-                    spec.endpoint, key, value, sorted(enum)[:8], fallback)
+                    spec.endpoint, key, value, sorted(enum, key=str)[:8], fallback)
         value = fallback
     if prop.get("type") == "array" and isinstance(value, str):
         value = [value]
