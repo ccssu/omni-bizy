@@ -1,13 +1,8 @@
-"""Runtime config; JSON file with the same keys overrides defaults, missing file is fine."""
-
 from __future__ import annotations
 
 import json
-import logging
 import os
 from dataclasses import dataclass, field
-
-logger = logging.getLogger("omni_bizy.config")
 
 
 @dataclass
@@ -32,7 +27,6 @@ class Config:
         "chat": ["Large Language Models", "Vision"],
         "audio": ["Text to Speech", "Audio to Text"]})
     aliases: dict = field(default_factory=dict)
-    log_level: str = "INFO"
 
     def category_to_modality(self, category: str) -> str | None:
         return next((m for m, cats in self.expose_categories.items() if category in cats), None)

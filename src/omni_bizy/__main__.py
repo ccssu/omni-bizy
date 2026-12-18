@@ -1,35 +1,34 @@
-"""python -m omni_bizy [--host H] [--port P] [--config FILE]"""
-
 from __future__ import annotations
 
 import argparse
 import logging
 import sys
 
-from aiohttp import web
 
-from .app import create_app
-from .config import Config
+def main(argv=None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    tool = args[0] if args and not args[0].startswith("-") else "serve"
+    if tool in ("upload", "query"):
+        sys.argv = [sys.argv[0]] + args[1:]
+        from .tools import _cli_main
+        return _cli_main(upload=(tool == "upload"))
 
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="omni-bizy", description="BizyAir ModelZoo gateway (OpenAI + Google protocols)")
+    parser = argparse.ArgumentParser(prog="omni-bizy")
     parser.add_argument("--host", default=None)
-    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--port", type=int, default=18443)
     parser.add_argument("--config", default=None)
-    args = parser.parse_args(argv)
-
-    config = Config.load(args.config)
-    if args.host:
-        config.host = args.host
-    if args.port is not None:
-        config.port = args.port
-
-    logging.basicConfig(level=getattr(logging, config.log_level.upper(), logging.INFO),
+    parsed = parser.parse_args(args)
+    import uvicorn
+    from .app import create_app
+    from .config import Config
+    config = Config.load(parsed.config)
+    if parsed.host:
+        config.host = parsed.host
+    config.port = parsed.port
+    logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    app = create_app(config)
     print(f"omni-bizy on http://{config.host}:{config.port} — healthz /healthz", flush=True)
-    web.run_app(app, host=config.host, port=config.port, print=None)
+    uvicorn.run(create_app(config), host=config.host, port=config.port, log_level="info")
     return 0
 
 
