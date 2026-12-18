@@ -7,7 +7,7 @@ import time
 
 import aiohttp
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from . import __version__
 from .config import Config
@@ -49,7 +49,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.middleware("http")
     async def _middleware(request: Request, call_next):
         if request.method == "OPTIONS":
-            return _resp(None, 204)
+            return Response(status_code=204, headers=CORS_HEADERS)
         started = time.monotonic()
         try:
             response = await call_next(request)
@@ -88,6 +88,3 @@ def _render(err: GatewayError, path: str) -> JSONResponse:
         return JSONResponse(err.to_google(), status_code=err.status)
     return JSONResponse(err.to_openai(), status_code=err.status)
 
-
-def _resp(body, status: int) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers=CORS_HEADERS)
