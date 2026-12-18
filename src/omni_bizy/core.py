@@ -525,7 +525,10 @@ def build_params(spec: EndpointSpec, fields: dict[str, Any],
             continue
         ftype = "images" if bucket in ("images", "first_frame", "last_frame") else (
             "audios" if bucket == "audios" else "videos")
-        name = next((n for n in MEDIA.get(bucket, ()) if n in spec.properties), None) \
+        candidates = list(MEDIA.get(bucket, ()))
+        if bucket == "audios" and "videos" in media and "ref_video_audios" in spec.properties:
+            candidates.insert(0, "ref_video_audios")
+        name = next((n for n in candidates if n in spec.properties), None) \
             or next((n for n, p in spec.properties.items()
                      if (p or {}).get("x-field-type") == ftype and n not in params), None)
         if name:
