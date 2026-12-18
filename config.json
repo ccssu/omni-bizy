@@ -1,1 +1,14 @@
-{"_doc": "omni-bizy 配置。字段说明见 omni_bizy/config.py；删除本文件即回内置默认。", "api_base": "https://api.bizyair.ai", "meta_base": "https://meta.bizyair.ai", "host": "127.0.0.1", "port": 18443, "catalog_ttl": 600, "catalog_disk_cache": true, "concurrency": {"global": 8, "per_key": 4}, "poll": {"intervals": {"Queuing": 3, "Preparing": 3, "Running": 2, "Pending": 1, "Saving": 1, "default": 3}, "deadlines": {"image": 540, "video": 1200, "chat": 300, "audio": 900, "default": 540}}, "max_body_bytes": 67108864, "expose_categories": {"image": ["Text to Image", "Image to Image"], "video": ["Text to Video", "Image to Video", "Reference to Video", "FLF to Video"], "chat": ["Large Language Models", "Vision"], "audio": ["Text to Speech", "Audio to Text"]}, "aliases": {}, "fallback_models": ["bizyair/ideogram-4/text-to-image", "bizyair/krea-2/text-to-image", "bizyair/qwen-image/text-to-image", "bizyair/z-image-turbo/text-to-image", "bizyair/z-image/text-to-image", "bizyair/birefnet/image-to-image"], "log_level": "INFO"}
+{
+  "_doc": "omni-bizy 配置：同名字段覆盖默认值，dict 字段做合并。删除本文件即回默认。字段一览见 src/omni_bizy/config.py。",
+  "api_base": "https://api.bizyair.ai",
+  "meta_base": "https://meta.bizyair.ai",
+  "host": "127.0.0.1",
+  "port": 18443,
+  "expose_categories": {
+    "image": ["Text to Image", "Image to Image"],
+    "video": ["Text to Video", "Image to Video", "Reference to Video", "FLF to Video"],
+    "chat": ["Large Language Models", "Vision"],
+    "audio": ["Text to Speech", "Audio to Text"]
+  },
+  "aliases": {}
+}

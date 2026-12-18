@@ -39,7 +39,7 @@ class Pipeline:
         return resolve_model(await self.catalog(), model_id, self.config)
 
     def deadline(self, spec: EndpointSpec) -> float:
-        return self.config.poll.deadlines.get(spec.modality) or self.config.poll.deadlines["default"]
+        return self.config.poll_deadlines.get(spec.modality) or self.config.poll_deadlines["default"]
 
     async def run_task(self, spec: EndpointSpec, fields: dict[str, Any],
                        media: dict[str, list[str]] | None = None) -> dict[str, Any]:

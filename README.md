@@ -35,7 +35,6 @@ python -m omni_bizy.tools.query_task <rid>    # 查询上游任务状态（--jso
 ## 自检与配置
 
 ```bash
-python -m omni_bizy.selfcheck   # SigV4 固定向量 + 参数映射断言
 ```
 
 `config.json`（可省略，内置同值默认）：`expose_categories` 暴露类目、并发上限、轮询间隔/超时、模型别名 `aliases`、失败回退白名单。详见 [DESIGN.md](DESIGN.md)；上游契约见各模型页 `…/llms.txt`。

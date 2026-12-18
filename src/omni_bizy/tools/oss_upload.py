@@ -10,7 +10,7 @@ import asyncio
 import sys
 
 from ..config import Config
-from ..tools.common import one_session
+from .common import key_from_env, one_session
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -19,12 +19,11 @@ def main(argv: list[str] | None = None) -> int:
     if not paths:
         print(__doc__)
         return 2
-    from ..upload import upload_file
-    from ..auth import key_from_env
     key = key_from_env()
     config = Config.load()
 
     async def run() -> int:
+        from ..upload import upload_file
         failed = 0
         async with one_session() as session:
             for path in paths:

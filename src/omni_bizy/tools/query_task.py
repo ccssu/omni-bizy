@@ -26,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
 
     async def run() -> int:
         async with one_session() as session:
-            client = ModelZooClient(session, config.api_base, config.poll.intervals)
+            client = ModelZooClient(session, config.api_base, config.poll_intervals)
             failed = 0
             for rid in rids:
                 data = await client.get_task(key, rid)

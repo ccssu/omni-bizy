@@ -47,6 +47,8 @@ def _render_error(err: GatewayError, google_style: bool) -> web.Response:
 
 @web.middleware
 async def error_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    if request.method == "OPTIONS":  # CORS preflight from community web frontends
+        return web.Response(status=204, headers=CORS_HEADERS)
     started = time.monotonic()
     try:
         response = await handler(request)
@@ -88,8 +90,8 @@ async def _lifecycle(app: web.Application) -> None:
     app["session"] = aiohttp.ClientSession(
         connector=aiohttp.TCPConnector(limit=32, limit_per_host=16, ttl_dns_cache=300))
     app["registry"] = Registry(app["session"], config)
-    app["modelzoo"] = ModelZooClient(app["session"], config.api_base, config.poll.intervals)
-    app["monitor"] = TaskMonitor(config.concurrency.global_slots, config.concurrency.per_key_slots)
+    app["modelzoo"] = ModelZooClient(app["session"], config.api_base, config.poll_intervals)
+    app["monitor"] = TaskMonitor(config.global_slots, config.per_key_slots)
     app["born_at"] = time.monotonic()
     gc_task = asyncio.create_task(app["monitor"].gc_loop())
     logger.info("omni-bizy %s ready on %s:%d", __version__, config.host, config.port)
