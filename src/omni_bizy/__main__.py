@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import argparse
-import logging
 import sys
+
+from loguru import logger
 
 
 def main(argv=None) -> int:
@@ -25,8 +26,8 @@ def main(argv=None) -> int:
     if parsed.host:
         config.host = parsed.host
     config.port = parsed.port
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logger.remove()
+    logger.add(sys.stderr, level="INFO", format="{time} {level} {message}")
     print(f"omni-bizy on http://{config.host}:{config.port} — healthz /healthz", flush=True)
     uvicorn.run(create_app(config), host=config.host, port=config.port, log_level="info")
     return 0

@@ -2,19 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import logging
 import time
 
 import aiohttp
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from loguru import logger
 
 from . import __version__
 from .config import Config
 from .core import GatewayError, ModelZooClient, Registry, TaskMonitor, is_google_path
 from . import google_api, openai_api
-
-logger = logging.getLogger("omni_bizy.app")
 
 CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
@@ -39,7 +37,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                                             config.poll_intervals)
         app.state.monitor = TaskMonitor(config.global_slots, config.per_key_slots)
         app.state.gc_task = asyncio.create_task(app.state.monitor.gc_loop())
-        logger.info("omni-bizy %s ready on %s:%d", __version__, config.host, config.port)
+        logger.info("omni-bizy {} ready on {}:{}", __version__, config.host, config.port)
 
     @app.on_event("shutdown")
     async def _shutdown():
@@ -56,17 +54,17 @@ def create_app(config: Config | None = None) -> FastAPI:
         except GatewayError as err:
             response = _render(err, request.url.path)
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
-            logger.warning("upstream network failure on %s: %s", request.url.path, err)
+            logger.warning("upstream network failure on {}: {}", request.url.path, err)
             response = _render(GatewayError(f"gateway cannot reach bizyair: {err}", 502,
                                             retryable=True), request.url.path)
         except Exception as err:
-            logger.exception("unhandled error on %s", request.url.path)
+            logger.opt(exception=True).error("unhandled error on {}", request.url.path)
             response = _render(GatewayError(f"internal gateway error: {err}", 500),
                                request.url.path)
         for k, v in CORS_HEADERS.items():
             response.headers[k] = v
         if request.url.path != "/healthz":
-            logger.info("%s %s -> %s (%.0fms)", request.method, request.url.path,
+            logger.info("{} {} -> {} ({:.0f}ms)", request.method, request.url.path,
                         response.status_code, (time.monotonic() - started) * 1000)
         return response
 

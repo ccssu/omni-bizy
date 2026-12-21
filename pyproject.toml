@@ -3,7 +3,7 @@ name = "omni-bizy"
 version = "0.3.0"
 description = "omni-bizy — every BizyAir model, speaking OpenAI and Gemini (pure aiohttp)"
 requires-python = ">=3.11"
-dependencies = ["fastapi>=0.110", "uvicorn>=0.27", "aiohttp>=3.10,<4", "PyYAML>=6", "python-multipart>=0.0.9"]
+dependencies = ["fastapi>=0.110", "uvicorn>=0.27", "aiohttp>=3.10,<4", "PyYAML>=6", "python-multipart>=0.0.9", "loguru>=0.7"]
 
 [project.scripts]
 omni-bizy = "omni_bizy.__main__:main"
