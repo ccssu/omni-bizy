@@ -613,7 +613,7 @@ def _map_field(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any])
     if target is None:
         logger.debug("{}: field {!r} not in schema; dropped", spec.endpoint, key)
         return
-    _place(spec, target, value, params)
+    _rewrite(spec, target, value, params)
 
 
 def _collect_media_ref(item: Any, out: list[str]) -> None:
@@ -680,7 +680,7 @@ def size_fields(size: Any) -> dict[str, str]:
     return {"aspect_ratio": aspect_ratio, "resolution": resolution}
 
 
-def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
+def _rewrite(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
     prop = spec.properties.get(key) or {}
     enum = {v for v in (prop.get("enum") or ((prop.get("x-field-options") or {}).get("values") or [])) if v != ""}
     if enum and value not in enum:
