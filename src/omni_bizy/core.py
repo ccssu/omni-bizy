@@ -517,8 +517,15 @@ def build_params(spec: EndpointSpec, fields: dict[str, Any],
         if params.get(name) in (None, "", []):
             params[name] = _default(spec, name)
         if params[name] in (None, "", []):
+            hint = ""
+            if name == "ref_audios":
+                hint = (" — voice-clone TTS: send 'ref_audios' (list, 1 audio URL) and 'ref_text' "
+                        "(its transcript) in the request body, or pick a built-in-voice model "
+                        "(e.g. gepard-1-0 / ming-flash-omni / qwen3tts-custom-voice)")
+            elif name == "image_urls":
+                hint = " — vision model: attach at least one image to the request"
             raise GatewayError(f"model {spec.endpoint} requires {name!r} and no default exists;"
-                               f" supply it in the request (doc: {spec.llms_url()})",
+                               f" supply it in the request{hint} (doc: {spec.llms_url()})",
                                400, err_type="invalid_request_error")
     return params
 
