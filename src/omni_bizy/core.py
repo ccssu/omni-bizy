@@ -469,38 +469,6 @@ class Registry:
             logger.warning("catalog disk cache write failed", exc_info=True)
 
 
-_WXH = re.compile(r"^\s*(\d{2,5})\s*[xX×]\s*(\d{2,5})\s*$")
-
-FIELDS: dict[str, tuple[str, ...]] = {
-    "prompt": ("prompt", "input", "text"),
-    "input": ("input", "prompt", "text"),
-    "negative_prompt": ("negative_prompt",),
-    "seed": ("seed",),
-    "steps": ("steps",),
-    "guidance_scale": ("guidance_scale", "cfg"),
-    "max_tokens": ("max_tokens",),
-    "temperature": ("temperature",),
-    "speed": ("speed",),
-    "duration": ("duration",),
-    "seconds": ("duration",),
-    "language": ("language",),
-    "response_format": ("response_format", "output_format"),
-    "instructions": ("instructions", "ref_text"),
-    "system": ("system_prompt", "system"),
-    "resolution_name": ("resolution",),
-    "ratio": ("aspect_ratio",),
-    "aspect_ratio": ("aspect_ratio",),
-}
-
-MEDIA: dict[str, tuple[str, ...]] = {
-    "images": ("image_urls", "ref_images", "images"),
-    "audios": ("audio_urls", "ref_audios", "audios"),
-    "videos": ("ref_videos", "videos"),
-    "first_frame": ("first_frame_url", "first_frame_urls"),
-    "last_frame": ("last_frame_url", "last_frame_urls"),
-}
-
-
 def resolve_model(catalog: dict[str, EndpointSpec], model_id: str,
                   config: Config | None = None) -> EndpointSpec:
     target = (model_id or "").strip()
@@ -516,26 +484,29 @@ def resolve_model(catalog: dict[str, EndpointSpec], model_id: str,
     return spec
 
 
+RENAME: dict[str, str] = {
+    "seconds": "duration",
+    "ratio": "aspect_ratio",
+    "resolution_name": "resolution",
+    "n": "batch_size",
+    "count": "batch_size",
+    "num_images": "batch_size",
+    "instructions": "ref_text",
+    "system": "system_prompt",
+    "voice": "voice_name",
+}
+
+
 def build_params(spec: EndpointSpec, fields: dict[str, Any],
                  media: dict[str, list[str]] | None = None) -> dict[str, Any]:
     params: dict[str, Any] = {}
     for bucket, urls in (media or {}).items():
         urls = [u for u in urls if u]
-        if not urls:
-            continue
-        ftype = "images" if bucket in ("images", "first_frame", "last_frame") else (
-            "audios" if bucket == "audios" else "videos")
-        name = next((n for n in MEDIA.get(bucket, ()) if n in spec.properties), None) \
-            or next((n for n, p in spec.properties.items()
-                     if (p or {}).get("x-field-type") == ftype and n not in params), None)
-        if name:
-            params[name] = urls
-        else:
-            logger.debug("%s: dropped %d %s item(s)", spec.endpoint, len(urls), bucket)
+        if urls:
+            _map_field(spec, bucket, urls, params)
     for key, value in (fields or {}).items():
-        if value is None:
-            continue
-        _map_field(spec, key, value, params)
+        if value is not None:
+            _map_field(spec, key, value, params)
     for name in sorted(spec.required):
         if params.get(name) in (None, "", []):
             params[name] = _default(spec, name)
@@ -547,31 +518,34 @@ def build_params(spec: EndpointSpec, fields: dict[str, Any],
 
 
 def _map_field(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
+    target = _schema_target(spec, key)
+    if target is None:
+        logger.debug("%s: field %r not in schema; dropped", spec.endpoint, key)
+        return
+    _place(spec, target, value, params)
+
+
+def _schema_target(spec: EndpointSpec, key: str) -> str | None:
+    if key in spec.properties:
+        return key
+    alias = RENAME.get(key)
+    if alias in spec.properties:
+        return alias
+    ftype = _field_type(key)
+    return next((n for n, p in spec.properties.items()
+                 if (p or {}).get("x-field-type") == ftype), None)
+
+
+def _field_type(key: str) -> str:
+    mapping = {
+        "images": "images", "first_frame": "images", "last_frame": "images",
+        "audios": "audios", "videos": "videos",
+    }
+    return mapping.get(key, key)
+
+
+def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
     prop = spec.properties.get(key) or {}
-    if key == "size" and isinstance(value, str) and _WXH.match(value):
-        key = next((n for n in ("image_size", "image_sizes") if n in spec.properties), key)
-        prop = spec.properties.get(key) or {}
-    elif key in ("n", "count", "num_images", "batch_size"):
-        target = next((n for n in ("batch_size", "num_images", "n") if n in spec.properties), None)
-        if target:
-            _place(spec, target, value, params)
-        return
-    elif key == "voice":
-        _place(spec, next((n for n in ("voice", "voice_name") if n in spec.properties), None),
-               value, params)
-        return
-    if not prop:
-        target = next((c for c in FIELDS.get(key, ()) if c in spec.properties), None)
-        if target is None:
-            logger.debug("%s: field %r not in schema; dropped", spec.endpoint, key)
-            return
-        key, prop = target, spec.properties.get(target) or {}
-    _place(spec, key, value, params, prop)
-
-
-def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any],
-           prop: dict | None = None) -> None:
-    prop = prop if prop is not None else spec.properties.get(key) or {}
     enum = {v for v in (prop.get("enum") or ((prop.get("x-field-options") or {}).get("values") or [])) if v != ""}
     if enum and value not in enum:
         fallback = _default(spec, key)

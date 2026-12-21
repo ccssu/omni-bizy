@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import re
 import time
 from typing import Any
 
@@ -15,6 +17,20 @@ router = APIRouter()
 
 def _err(err: GatewayError) -> JSONResponse:
     return JSONResponse(err.to_openai(), status_code=err.status)
+
+
+async def _media_url(pipe: Pipeline, url: str) -> str:
+    if url.startswith(("http://", "https://")):
+        return url
+    if url.startswith("data:"):
+        header, _, data = url.partition(",")
+        blob = base64.b64decode(data)
+        mime = header[5:].split(";")[0] or "image/png"
+        ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp",
+               "video/mp4": ".mp4", "audio/wav": ".wav", "audio/mpeg": ".mp3"}.get(mime, ".bin")
+        return await upload_bytes(pipe.session, pipe.config.api_base, pipe.config.meta_base,
+                                  pipe.key, blob, f"ref{ext}")
+    return url
 
 
 async def _speech_bytes(pipe: Pipeline, url: str, fmt: str) -> Response:
@@ -91,12 +107,7 @@ async def generations(request: Request):
     urls = await pipe.images(data)
     if not urls:
         raise GatewayError("task finished without image outputs", 502)
-    if body.get("response_format") == "b64_json":
-        blobs = [base64.b64encode(await pipe.download(u)).decode() for u in urls]
-        items = [{"b64_json": b} for b in blobs]
-    else:
-        items = [{"url": u} for u in urls]
-    return {"created": _now(), "data": items}
+    return {"created": _now(), "data": [{"url": u} for u in urls]}
 
 
 @router.post("/v1/images/edits")
@@ -124,17 +135,16 @@ async def edits(request: Request):
     urls = await pipe.images(data)
     if not urls:
         raise GatewayError("task finished without image outputs", 502)
-    if fields.get("response_format") == "b64_json":
-        items = [{"b64_json": base64.b64encode(await pipe.download(u)).decode()} for u in urls]
-    else:
-        items = [{"url": u} for u in urls]
-    return {"created": _now(), "data": items}
+    return {"created": _now(), "data": [{"url": u} for u in urls]}
 
 
 @router.post("/v1/chat/completions")
 async def chat_completions(request: Request):
     pipe, body = Pipeline(request), await request.json()
     spec = await pipe.resolve(str(body.get("model") or ""))
+    audio_cfg = body.get("audio") if isinstance(body.get("audio"), dict) else None
+    if spec.modality == "audio" and ("audio" in (body.get("modalities") or []) or audio_cfg):
+        return await _chat_audio(pipe, body, spec)
     text, urls = _flatten(body.get("messages") or [], "image_url")
     fields = _image_config(body.get("image_config")) | {"prompt": text}
     data = await pipe.run_task(spec, fields, {"images": urls} if urls else None)
@@ -154,6 +164,60 @@ async def chat_completions(request: Request):
                                         "finish_reason": None}]})
         chunks.append({"id": rid, "object": "chat.completion.chunk", "created": _now(),
                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+        return _sse(chunks)
+    return {"id": rid, "object": "chat.completion", "created": _now(), "model": body.get("model"),
+            "choices": [{"index": 0, "finish_reason": "stop", "message": message}]}
+
+
+_SPEED_RE = re.compile(r"Speak at\s+([\d.]+)\s+times")
+
+
+def _user_text(messages) -> str:
+    for message in reversed(messages or []):
+        if message.get("role") == "user":
+            content = message.get("content")
+            if isinstance(content, str):
+                return content
+            return "".join(str(p.get("text") or "") for p in content or [] if isinstance(p, dict))
+    return ""
+
+
+def _chat_speed(messages) -> float | None:
+    for message in messages or []:
+        if message.get("role") == "system":
+            hit = _SPEED_RE.search(str(message.get("content") or ""))
+            if hit:
+                try:
+                    return float(hit.group(1))
+                except ValueError:
+                    return None
+    return None
+
+
+async def _chat_audio(pipe: Pipeline, body: dict, spec) -> dict | Response:
+    messages = body.get("messages") or []
+    audio = body.get("audio") or {}
+    fields = {"input": _user_text(messages)}
+    if audio.get("voice"):
+        fields["voice"] = audio["voice"]
+    if audio.get("format"):
+        fields["response_format"] = audio["format"]
+    speed = _chat_speed(messages)
+    if speed is not None:
+        fields["speed"] = speed
+    data = await pipe.run_task(spec, fields, {})
+    url = first_output_url(data, "audios", "images")
+    if not url:
+        texts = extract_media(data, "texts")
+        raise GatewayError(texts[0] or "tts produced no audio output", 502, err_type="api_error")
+    rid, message = _cid("chatcmpl", data), {"role": "assistant", "content": f"[audio]({url})"}
+    if body.get("stream"):
+        chunks = [{"id": rid, "object": "chat.completion.chunk", "created": _now(),
+                   "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]},
+                  {"id": rid, "object": "chat.completion.chunk", "created": _now(),
+                   "choices": [{"index": 0, "delta": {"content": message["content"]}, "finish_reason": None}]},
+                  {"id": rid, "object": "chat.completion.chunk", "created": _now(),
+                   "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
         return _sse(chunks)
     return {"id": rid, "object": "chat.completion", "created": _now(), "model": body.get("model"),
             "choices": [{"index": 0, "finish_reason": "stop", "message": message}]}
@@ -183,6 +247,39 @@ async def responses(request: Request):
             "output": [{"type": "message", "content": [{"type": "output_text", "text": answer}]}]}
 
 
+@router.post("/v1/videos/generations")
+async def videos_generations(request: Request):
+    pipe, body = Pipeline(request), await request.json()
+    spec = await pipe.resolve(str(body.get("model") or ""))
+    fields = {name: body[name] for name in
+              ("prompt", "duration", "seconds", "aspect_ratio", "resolution", "ratio",
+               "resolution_name", "generate_audio", "seed", "negative_prompt")
+              if body.get(name) is not None}
+    media: dict[str, list[str]] = {}
+    single = (("image", "images"), ("first_frame", "first_frame"), ("last_frame", "last_frame"))
+    lists = (("images", "images"), ("reference_images", "images"), ("audios", "audios"),
+             ("reference_audios", "audios"), ("videos", "videos"), ("reference_videos", "videos"))
+    for key, bucket in single:
+        item = body.get(key)
+        url = item.get("url") if isinstance(item, dict) else item
+        if isinstance(url, str) and url:
+            url = await _media_url(pipe, url)
+            media.setdefault(bucket, [])
+            if url not in media[bucket]:
+                media[bucket].append(url)
+    for key, bucket in lists:
+        items = body.get(key) or []
+        for item in items if isinstance(items, list) else []:
+            url = item.get("url") if isinstance(item, dict) else item
+            if isinstance(url, str) and url:
+                url = await _media_url(pipe, url)
+                media.setdefault(bucket, [])
+                if url not in media[bucket]:
+                    media[bucket].append(url)
+    rid = await _create_video(pipe, spec, fields, media)
+    return {"request_id": rid, "id": rid, "status": "pending"}
+
+
 @router.post("/v1/videos")
 async def videos_create(request: Request):
     pipe = Pipeline(request)
@@ -193,6 +290,7 @@ async def videos_create(request: Request):
                "ratio", "aspect_ratio", "generate_audio", "watermark", "mode",
                "negative_prompt", "seed", "steps") if form.get(name) is not None}
     media: dict[str, list[str]] = {}
+    uploaded: dict[str, str] = {}
     blob_fields = {"input_reference": "images", "image": "images", "image[]": "images",
                    "images": "images", "first_frame": "first_frame", "last_frame": "last_frame",
                    "video": "videos", "video[]": "videos", "audio": "audios", "audio[]": "audios"}
@@ -200,10 +298,16 @@ async def videos_create(request: Request):
         for value in form.getlist(name):
             if hasattr(value, "read"):
                 blob = await value.read()
-                filename = value.filename or "reference.bin"
-                url = await upload_bytes(pipe.session, pipe.config.api_base,
-                                         pipe.config.meta_base, pipe.key, blob, filename)
-                media.setdefault(bucket, []).append(url)
+                sha = hashlib.sha256(blob).hexdigest()
+                url = uploaded.get(sha)
+                if url is None:
+                    url = await upload_bytes(pipe.session, pipe.config.api_base,
+                                             pipe.config.meta_base, pipe.key, blob,
+                                             value.filename or "reference.bin")
+                    uploaded[sha] = url
+                bucket_urls = media.setdefault(bucket, [])
+                if url not in bucket_urls:
+                    bucket_urls.append(url)
     rid = await _create_video(pipe, spec, fields, media)
     return {"id": rid, "status": "pending",
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
@@ -223,11 +327,12 @@ async def videos_get(request: Request, rid: str):
     pipe = Pipeline(request)
     data = await pipe.client.get_task(pipe.key, rid)
     status = str(data.get("status") or "")
-    state = {"Success": "completed", "Failed": "failed", "Canceled": "failed"}.get(status, "pending")
+    state = {"Success": "done", "Failed": "failed", "Canceled": "failed"}.get(status, "pending")
     payload: dict[str, Any] = {"id": rid, "status": state}
-    if state == "completed":
+    if state == "done":
         url = first_output_url(data, "videos", "audios", "images") or ""
-        payload.update(video_url=url, url=url, result_url=url)
+        payload.update(video_url=url, url=url, result_url=url,
+                       video={"url": url, "respect_moderation": True})
     if state == "failed":
         payload["error"] = {"message": str(data.get("message") or "video task failed")}
     return payload
