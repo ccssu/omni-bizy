@@ -52,6 +52,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         try:
             response = await call_next(request)
         except GatewayError as err:
+            logger.warning("{} {} -> {} [{}] {}",
+                           request.method, request.url.path, err.status, err.err_type, err.message)
             response = _render(err, request.url.path)
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
             logger.warning("upstream network failure on {}: {}", request.url.path, err)
