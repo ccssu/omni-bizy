@@ -314,34 +314,16 @@ async def videos_create(request: Request):
 
 
 async def _create_video(pipe: Pipeline, spec, fields: dict, media: dict) -> str:
-    from .core import build_params
-    case = pipe.cases.cases.get(spec.endpoint)
-    params = build_params(spec, fields, media, case=case)
-    fp = pipe.cases.plan(spec.endpoint, params, media)[1] if case else None
-    if fp:
-        cached = pipe.cases.cached(fp)
-        if cached:
-            rid = f"case-{hashlib.sha256(fp.encode()).hexdigest()[:16]}"
-            pipe.cases.mark_hit(rid, cached)
-            pipe.monitor.begin(rid, pipe.key, spec.endpoint, "video")
-            pipe.monitor.end(rid, "done")
-            return rid
+    params = build_params(spec, fields, media)
     async with pipe.monitor.slot(pipe.key):
         rid = await pipe.client.create_task(pipe.key, spec.endpoint, params)
     pipe.monitor.begin(rid, pipe.key, spec.endpoint, "video")
-    if fp:
-        pipe.cases.track(rid, fp)
     return rid
 
 
 @router.get("/v1/videos/{rid}")
 async def videos_get(request: Request, rid: str):
     pipe = Pipeline(request)
-    hit = pipe.cases.hit(rid)
-    if hit:
-        url = hit.get("url") or ""
-        return {"id": rid, "status": "done", "video_url": url, "url": url,
-                "result_url": url, "video": {"url": url, "respect_moderation": True}}
     data = await pipe.client.get_task(pipe.key, rid)
     status = str(data.get("status") or "")
     state = {"Success": "done", "Failed": "failed", "Canceled": "failed"}.get(status, "pending")
@@ -350,9 +332,6 @@ async def videos_get(request: Request, rid: str):
         url = first_output_url(data, "videos", "audios", "images") or ""
         payload.update(video_url=url, url=url, result_url=url,
                        video={"url": url, "respect_moderation": True})
-        fp = pipe.cases.fp_of(rid)
-        if fp:
-            pipe.cases.remember(fp, url)
     if state == "failed":
         payload["error"] = {"message": str(data.get("message") or "video task failed")}
     return payload
@@ -361,9 +340,6 @@ async def videos_get(request: Request, rid: str):
 @router.get("/v1/videos/{rid}/content")
 async def videos_content(request: Request, rid: str):
     pipe = Pipeline(request)
-    hit = pipe.cases.hit(rid)
-    if hit:
-        return Response(content=b"", media_type="video/mp4")
     data = await pipe.client.get_task(pipe.key, rid)
     url = first_output_url(data, "videos", "audios", "images")
     if not url:

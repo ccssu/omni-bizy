@@ -471,7 +471,9 @@ class Registry:
 
 _WXH = re.compile(r"^\s*(\d{2,5})\s*[xX×]\s*(\d{2,5})\s*$")
 
-FIELDS: dict[str, tuple[str, ...]] = {
+# 字段对应配置表：源字段(可带层级 xxxx.xxxx) -> 可选目标字段(可带层级)
+# 转发时逐项扫描请求参数，一一映射到首个 schema 中存在的目标字段。
+FIELD_MAP: dict[str, tuple[str, ...]] = {
     "prompt": ("prompt", "input", "text"),
     "input": ("input", "prompt", "text"),
     "negative_prompt": ("negative_prompt",),
@@ -487,15 +489,19 @@ FIELDS: dict[str, tuple[str, ...]] = {
     "response_format": ("response_format", "output_format"),
     "instructions": ("instructions", "ref_text"),
     "system": ("system_prompt", "system"),
-    "resolution_name": ("resolution",),
-    "ratio": ("aspect_ratio",),
-    "aspect_ratio": ("aspect_ratio",),
-}
-
-MEDIA: dict[str, tuple[str, ...]] = {
+    "voice": ("voice", "voice_name"),
+    "n": ("batch_size", "num_images", "n"),
+    "count": ("batch_size", "num_images", "n"),
+    "num_images": ("batch_size", "num_images", "n"),
+    "batch_size": ("batch_size", "num_images", "n"),
+    "resolution_name": ("resolution", "image_size", "image_sizes"),
+    "resolution": ("resolution", "image_size", "image_sizes"),
+    "ratio": ("aspect_ratio", "ratio"),
+    "aspect_ratio": ("aspect_ratio", "ratio"),
+    "image": ("image_urls", "ref_images", "images"),
     "images": ("image_urls", "ref_images", "images"),
-    "audios": ("audio_urls", "ref_audios", "audios"),
     "videos": ("ref_videos", "videos"),
+    "audios": ("ref_audios", "ref_video_audios", "audio_urls", "audios"),
     "first_frame": ("first_frame_url", "first_frame_urls"),
     "last_frame": ("last_frame_url", "last_frame_urls"),
 }
@@ -517,39 +523,19 @@ def resolve_model(catalog: dict[str, EndpointSpec], model_id: str,
 
 
 def build_params(spec: EndpointSpec, fields: dict[str, Any],
-                 media: dict[str, list[str]] | None = None,
-                 case: Case | None = None) -> dict[str, Any]:
+                 media: dict[str, list[str]] | None = None) -> dict[str, Any]:
     params: dict[str, Any] = {}
-    routed = {bucket: None for bucket in (media or {})}
-    if case is not None and "audios" in media and "videos" in media:
-        for name in case.audio_fields(True):
-            if name in spec.properties:
-                routed["audios"] = name
-                break
     for bucket, urls in (media or {}).items():
-        urls = [u for u in urls if u]
-        if not urls:
-            continue
-        ftype = "images" if bucket in ("images", "first_frame", "last_frame") else (
-            "audios" if bucket == "audios" else "videos")
-        candidates = list(MEDIA.get(bucket, ()))
-        if routed.get(bucket):
-            candidates.insert(0, routed[bucket])
-        name = next((n for n in candidates if n in spec.properties), None) \
-            or next((n for n, p in spec.properties.items()
-                     if (p or {}).get("x-field-type") == ftype and n not in params), None)
-        if name:
-            params[name] = urls
-        else:
-            logger.debug("%s: dropped %d %s item(s)", spec.endpoint, len(urls), bucket)
+        urls = [u for u in (urls or []) if u]
+        if urls:
+            _map_field(spec, bucket, urls, params)
     for key, value in (fields or {}).items():
-        if value is None:
-            continue
-        _map_field(spec, key, value, params)
+        if value is not None:
+            _map_field(spec, key, value, params)
     for name in sorted(spec.required):
-        if params.get(name) in (None, "", []):
-            params[name] = _default(spec, name)
-        if params[name] in (None, "", []):
+        if _branch(params, name) in (None, "", []):
+            _set(params, name, _default(spec, name))
+        elif _branch(params, name) in (None, "", []):
             raise GatewayError(f"model {spec.endpoint} requires {name!r} and no default exists;"
                                f" supply it in the request (doc: {spec.llms_url()})",
                                400, err_type="invalid_request_error")
@@ -557,31 +543,18 @@ def build_params(spec: EndpointSpec, fields: dict[str, Any],
 
 
 def _map_field(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
+    target = next((n for n in FIELD_MAP.get(key, (key,))
+                   if spec.properties.get(n) or "." in n), None)
+    if target is None:
+        target = next((n for n in spec.properties if n == key), None)
+    if target is None:
+        logger.debug("%s: field %r not in schema; dropped", spec.endpoint, key)
+        return
+    _place(spec, target, value, params)
+
+
+def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
     prop = spec.properties.get(key) or {}
-    if key == "size" and isinstance(value, str) and _WXH.match(value):
-        key = next((n for n in ("image_size", "image_sizes") if n in spec.properties), key)
-        prop = spec.properties.get(key) or {}
-    elif key in ("n", "count", "num_images", "batch_size"):
-        target = next((n for n in ("batch_size", "num_images", "n") if n in spec.properties), None)
-        if target:
-            _place(spec, target, value, params)
-        return
-    elif key == "voice":
-        _place(spec, next((n for n in ("voice", "voice_name") if n in spec.properties), None),
-               value, params)
-        return
-    if not prop:
-        target = next((c for c in FIELDS.get(key, ()) if c in spec.properties), None)
-        if target is None:
-            logger.debug("%s: field %r not in schema; dropped", spec.endpoint, key)
-            return
-        key, prop = target, spec.properties.get(target) or {}
-    _place(spec, key, value, params, prop)
-
-
-def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any],
-           prop: dict | None = None) -> None:
-    prop = prop if prop is not None else spec.properties.get(key) or {}
     enum = {v for v in (prop.get("enum") or ((prop.get("x-field-options") or {}).get("values") or [])) if v != ""}
     if enum and value not in enum:
         fallback = _default(spec, key)
@@ -596,7 +569,23 @@ def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any],
         number = _to_number(value)
         if number is not None:
             value = number
-    params[key] = value
+    _set(params, key, value)
+
+
+def _branch(root: dict, key: str) -> Any:
+    for part in key.split("."):
+        if not isinstance(root, dict) or part not in root:
+            return None
+        root = root[part]
+    return root
+
+
+def _set(root: dict, key: str, value: Any) -> None:
+    parts = key.split(".")
+    node = root
+    for part in parts[:-1]:
+        node = node.setdefault(part, {})
+    node[parts[-1]] = value
 
 
 def _to_number(value: str) -> int | float | None:
@@ -683,7 +672,6 @@ class Pipeline:
         self.client: ModelZooClient = self.state.modelzoo
         self.monitor: TaskMonitor = self.state.monitor
         self.registry: Registry = self.state.registry
-        self.cases = self.state.cases
         self.config: Config = self.state.config
 
     async def catalog(self) -> dict[str, EndpointSpec]:

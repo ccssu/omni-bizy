@@ -14,7 +14,6 @@ class Config:
     catalog_ttl: float = 600
     catalog_cache_path: str = "~/.bizyair_schemas.json"
     upload_cache_path: str = "~/.bizyair_cache.json"
-    case_cache_path: str = "~/.bizyair_cases.json"
     max_body_bytes: int = 64 * 1024 * 1024
     global_slots: int = 8
     per_key_slots: int = 4
