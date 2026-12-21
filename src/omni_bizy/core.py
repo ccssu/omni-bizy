@@ -486,23 +486,6 @@ def resolve_model(catalog: dict[str, EndpointSpec], model_id: str,
     return spec
 
 
-RENAME: dict[str, str] = {
-    "seconds": "duration",
-    "ratio": "aspect_ratio",
-    "resolution_name": "resolution",
-    "n": "batch_size",
-    "count": "batch_size",
-    "num_images": "batch_size",
-    "instructions": "ref_text",
-    "system": "system_prompt",
-    "voice": "voice_name",
-    "first_frame": "first_frame_url",
-    "last_frame": "last_frame_url",
-    "size": "image_size",
-    "input": "prompt",
-}
-
-
 def build_params(spec: EndpointSpec, fields: dict[str, Any],
                  media: dict[str, list[str]] | None = None) -> dict[str, Any]:
     params: dict[str, Any] = {}
@@ -530,31 +513,107 @@ def build_params(spec: EndpointSpec, fields: dict[str, Any],
     return params
 
 
+@dataclass
+class Pattern:
+    op: str
+    targets: tuple[str, ...] = ()
+
+
+def _pats(op, *targets) -> Pattern:
+    return Pattern(op, tuple(targets) if targets else (op,))
+
+
+# 每个模型自己的 pattern 集合(客户端 IR op -> 本模型 schema 字段候选)
+# 各模型规则不同,逐一声明;共享字段用 _pats 减少重复,顺序即优先级。
+PATTERNS: dict[str, tuple[Pattern, ...]] = {
+    "bizyair/glm-tts/text-to-speech": (
+        _pats("input", "input", "prompt", "text"),
+        _pats("prompt", "input", "prompt", "text"),
+        _pats("instructions", "ref_text"), _pats("system", "system_prompt", "system"),
+        _pats("ref_text", "ref_text"), _pats("audios", "ref_audios"),
+        _pats("seconds", "duration", "seconds"), _pats("ratio", "aspect_ratio"),
+        _pats("resolution_name", "resolution"), _pats("voice", "voice", "voice_name"),
+        _pats("speed", "speed"), _pats("response_format", "output_format", "response_format"),
+        _pats("language", "language"), _pats("temperature", "temperature")),
+    "bizyair/moss-tts-1-5/text-to-speech": (
+        _pats("input", "input", "prompt", "text"),
+        _pats("prompt", "input", "prompt", "text"),
+        _pats("instructions", "ref_text"), _pats("system", "system_prompt", "system"),
+        _pats("ref_text", "ref_text"), _pats("audios", "ref_audios"),
+        _pats("seconds", "duration", "seconds"), _pats("ratio", "aspect_ratio"),
+        _pats("resolution_name", "resolution"), _pats("voice", "voice", "voice_name"),
+        _pats("speed", "speed"), _pats("response_format", "output_format", "response_format"),
+        _pats("language", "language"), _pats("temperature", "temperature")),
+    "bizyair/kontext-dev-lora/image-to-image": (
+        _pats("prompt", "prompt", "input", "text"),
+        _pats("input", "prompt", "input", "text"),
+        _pats("negative_prompt", "negative_prompt"), _pats("seed", "seed"),
+        _pats("steps", "steps"), _pats("guidance_scale", "guidance_scale", "cfg"),
+        _pats("n", "batch_size", "num_images", "n"), _pats("count", "batch_size", "n"),
+        _pats("images", "image_urls", "ref_images", "images"),
+        _pats("reference_images", "image_urls", "ref_images"),
+        _pats("ratio", "aspect_ratio"), _pats("resolution_name", "resolution"),
+        _pats("size", "image_size", "image_sizes"),
+        _pats("first_frame", "first_frame_url", "first_frame_urls"),
+        _pats("last_frame", "last_frame_url", "last_frame_urls")),
+    "bizyair/moss-image-quality-with-lora/text-to-image": (
+        _pats("prompt", "prompt", "input", "text"),
+        _pats("input", "prompt", "input", "text"),
+        _pats("negative_prompt", "negative_prompt"), _pats("seed", "seed"),
+        _pats("steps", "steps"), _pats("guidance_scale", "guidance_scale", "cfg"),
+        _pats("n", "batch_size", "num_images", "n"), _pats("count", "batch_size", "n"),
+        _pats("images", "image_urls", "ref_images", "images"),
+        _pats("reference_images", "image_urls", "ref_images"),
+        _pats("ratio", "aspect_ratio"), _pats("resolution_name", "resolution"),
+        _pats("size", "image_size", "image_sizes")),
+    "gemini-3-7-flash-official/vision": (
+        _pats("prompt", "prompt", "input", "text"),
+        _pats("input", "prompt", "input", "text"),
+        _pats("negative_prompt", "negative_prompt"), _pats("seed", "seed"),
+        _pats("steps", "steps"), _pats("max_tokens", "max_tokens"),
+        _pats("temperature", "temperature"), _pats("system", "system_prompt", "system"),
+        _pats("images", "image_urls", "ref_images", "images"),
+        _pats("first_frame", "first_frame_url", "first_frame_urls"),
+        _pats("last_frame", "last_frame_url", "last_frame_urls")),
+    "minimax-h3-lora-channel/flf-to-video": (
+        _pats("prompt", "prompt", "input", "text"),
+        _pats("input", "prompt", "input", "text"),
+        _pats("negative_prompt", "negative_prompt"), _pats("seed", "seed"),
+        _pats("seconds", "duration"), _pats("duration", "duration"),
+        _pats("ratio", "aspect_ratio"), _pats("resolution_name", "resolution"),
+        _pats("videos", "ref_videos", "videos"),
+        _pats("first_frame", "first_frame_url", "first_frame_urls"),
+        _pats("last_frame", "last_frame_url", "last_frame_urls")),
+    "minimax-h3-lora-channel/reference-to-video": (
+        _pats("prompt", "prompt", "input", "text"),
+        _pats("input", "prompt", "input", "text"),
+        _pats("negative_prompt", "negative_prompt"), _pats("seed", "seed"),
+        _pats("seconds", "duration"), _pats("ratio", "aspect_ratio"),
+        _pats("resolution_name", "resolution"), _pats("generate_audio", "generate_audio"),
+        _pats("videos", "ref_videos", "videos"),
+        _pats("audios", "ref_audios", "ref_video_audios", "audio_urls"),
+        _pats("images", "image_urls", "ref_images", "images"),
+        _pats("first_frame", "first_frame_url", "first_frame_urls"),
+        _pats("last_frame", "last_frame_url", "last_frame_urls")),
+    "minimax-h3-lora-channel/text-to-video": (
+        _pats("prompt", "prompt", "input", "text"),
+        _pats("input", "prompt", "input", "text"),
+        _pats("negative_prompt", "negative_prompt"), _pats("seed", "seed"),
+        _pats("seconds", "duration"), _pats("ratio", "aspect_ratio"),
+        _pats("resolution_name", "resolution"), _pats("generate_audio", "generate_audio"),
+        _pats("videos", "ref_videos", "videos")),
+}
+
+
 def _map_field(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
-    target = _schema_target(spec, key)
+    patterns = PATTERNS.get(spec.endpoint, ())
+    pattern = next((p for p in patterns if p.op == key), None)
+    target = next((t for t in (pattern.targets if pattern else ())
+                   if t in spec.properties), key if key in spec.properties else None)
     if target is None:
         logger.debug("{}: field {!r} not in schema; dropped", spec.endpoint, key)
         return
-    _place(spec, target, value, params)
-
-
-def _schema_target(spec: EndpointSpec, key: str) -> str | None:
-    if key in spec.properties:
-        return key
-    alias = RENAME.get(key)
-    if alias in spec.properties:
-        return alias
-    ftype = _field_type(key)
-    return next((n for n, p in spec.properties.items()
-                 if (p or {}).get("x-field-type") == ftype), None)
-
-
-def _field_type(key: str) -> str:
-    mapping = {
-        "images": "images", "first_frame": "images", "last_frame": "images",
-        "audios": "audios", "videos": "videos",
-    }
-    return mapping.get(key, key)
+    _rewrite(spec, target, value, params)
 
 
 def _collect_media_ref(item: Any, out: list[str]) -> None:
@@ -621,7 +680,7 @@ def size_fields(size: Any) -> dict[str, str]:
     return {"aspect_ratio": aspect_ratio, "resolution": resolution}
 
 
-def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
+def _rewrite(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
     prop = spec.properties.get(key) or {}
     enum = {v for v in (prop.get("enum") or ((prop.get("x-field-options") or {}).get("values") or [])) if v != ""}
     if enum and value not in enum:
