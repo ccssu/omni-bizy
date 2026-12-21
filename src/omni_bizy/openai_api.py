@@ -10,7 +10,8 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .core import GatewayError, Pipeline, extract_media, first_output_url, upload_bytes
+from .core import (GatewayError, Pipeline, extract_media, first_output_url, media_refs,
+                   size_fields, upload_bytes)
 
 router = APIRouter()
 
@@ -69,12 +70,39 @@ def _flatten(items: list, image_part: str) -> tuple[str, list[str]]:
         parts = [{"type": "text", "text": content}] if isinstance(content, str) else content
         for part in parts or []:
             if part.get("type") == image_part:
-                url = (part.get("image_url") or {}).get("url", "")
-                if str(url).startswith(("http://", "https://")):
-                    urls.append(url)
+                ref = part.get("image_url")
+                url = (ref.get("url", "") if isinstance(ref, dict) else ref) or ""
+                if str(url).startswith(("http://", "https://", "data:")):
+                    urls.append(str(url))
             if part.get("text"):
                 texts.append(f"{role}: {part['text']}")
     return "\n".join(texts), urls
+
+
+def _image_refs(body: dict) -> list[Any]:
+    """Reference images as str / {url} / {type:'image_url', url} — from
+    image, images and extra_body.image (Agnes-style) body keys."""
+    raw: list[Any] = []
+    extra = body.get("extra_body")
+    if isinstance(extra, dict):
+        value = extra.get("image")
+        if value is not None:
+            raw.extend(value if isinstance(value, list) else [value])
+    for key in ("image", "images"):
+        value = body.get(key)
+        if value is not None:
+            raw.extend(value if isinstance(value, list) else [value])
+    return raw
+
+
+def _size_hints(spec, fields: dict[str, Any]) -> None:
+    """Pixel size -> aspect_ratio/resolution when the schema has no size field."""
+    size = fields.get("size")
+    if not isinstance(size, str) or "size" in spec.properties or "image_size" in spec.properties:
+        return
+    fields.pop("size")
+    for key, value in size_fields(size).items():
+        fields.setdefault(key, value)
 
 
 def _image_config(config: Any) -> dict[str, Any]:
@@ -103,7 +131,16 @@ async def models(request: Request):
 async def generations(request: Request):
     pipe, body = Pipeline(request), await request.json()
     spec = await pipe.resolve(str(body.get("model") or ""))
-    data = await pipe.run_task(spec, body, {})
+    fields = {k: v for k, v in body.items() if k not in ("image", "images", "extra_body")}
+    extra = body.get("extra_body")
+    if isinstance(extra, dict):
+        for k, v in extra.items():
+            if k != "image" and v is not None and k not in fields:
+                fields[k] = v
+    _size_hints(spec, fields)
+    refs = await media_refs(pipe.session, pipe.config.api_base, pipe.config.meta_base,
+                            pipe.key, _image_refs(body))
+    data = await pipe.run_task(spec, fields, {"images": refs} if refs else None)
     urls = await pipe.images(data)
     if not urls:
         raise GatewayError("task finished without image outputs", 502)
@@ -113,25 +150,39 @@ async def generations(request: Request):
 @router.post("/v1/images/edits")
 async def edits(request: Request):
     pipe = Pipeline(request)
-    form = await request.form()
-    files = {k: (await v.read(), v.filename or "reference.png")
-             for k, v in form.multi_items() if hasattr(v, "read")}
-    blob, filename = None, ""
-    for field in ("image", "input_reference", "file"):
-        if field in files:
-            blob, filename = files[field]
-            break
-    if blob is None:
-        raise GatewayError("edits requires an image part ('image' / 'image[]' / 'input_reference')",
-                           400, err_type="invalid_request_error")
-    spec = await pipe.resolve(str(form.get("model") or ""))
-    fields = {name: str(form[name]) for name in
-              ("prompt", "n", "size", "seed", "steps", "negative_prompt", "response_format",
-               "quality", "output_format", "aspect_ratio") if form.get(name) is not None}
-    url = await upload_bytes(pipe.session, pipe.config.api_base, pipe.config.meta_base,
-                             pipe.key, blob, filename or "reference.png")
-    media = {"images": [url]}
-    data = await pipe.run_task(spec, fields, media)
+    if "application/json" in (request.headers.get("content-type") or ""):
+        body = await request.json()
+        spec = await pipe.resolve(str(body.get("model") or ""))
+        fields = {k: v for k, v in body.items() if k not in ("image", "images")}
+        _size_hints(spec, fields)
+        refs = await media_refs(pipe.session, pipe.config.api_base, pipe.config.meta_base,
+                                pipe.key, _image_refs(body))
+        if not refs:
+            raise GatewayError("edits requires an image part ('image' / 'image[]' / 'input_reference')",
+                               400, err_type="invalid_request_error")
+        data = await pipe.run_task(spec, fields, {"images": refs})
+    else:
+        form = await request.form()
+        parts = [(await v.read(), v.filename or "reference.png")
+                 for k, v in form.multi_items() if hasattr(v, "read")
+                 and k in ("image", "image[]", "images", "input_reference", "file")]
+        if not parts:
+            raise GatewayError("edits requires an image part ('image' / 'image[]' / 'input_reference')",
+                               400, err_type="invalid_request_error")
+        spec = await pipe.resolve(str(form.get("model") or ""))
+        fields = {name: str(form[name]) for name in
+                  ("prompt", "n", "size", "seed", "steps", "negative_prompt", "response_format",
+                   "quality", "output_format", "aspect_ratio") if form.get(name) is not None}
+        _size_hints(spec, fields)
+        uploaded, urls = {}, []
+        for blob, filename in parts:
+            sha = hashlib.sha256(blob).hexdigest()
+            if sha not in uploaded:
+                uploaded[sha] = await upload_bytes(pipe.session, pipe.config.api_base,
+                                                   pipe.config.meta_base, pipe.key,
+                                                   blob, filename)
+            urls.append(uploaded[sha])
+        data = await pipe.run_task(spec, fields, {"images": urls})
     urls = await pipe.images(data)
     if not urls:
         raise GatewayError("task finished without image outputs", 502)
@@ -146,6 +197,9 @@ async def chat_completions(request: Request):
     if spec.modality == "audio" and ("audio" in (body.get("modalities") or []) or audio_cfg):
         return await _chat_audio(pipe, body, spec)
     text, urls = _flatten(body.get("messages") or [], "image_url")
+    if urls:
+        urls = await media_refs(pipe.session, pipe.config.api_base, pipe.config.meta_base,
+                                pipe.key, urls)
     fields = _image_config(body.get("image_config")) | {"prompt": text}
     data = await pipe.run_task(spec, fields, {"images": urls} if urls else None)
     image_mode = spec.modality == "image" and "image" in (body.get("modalities") or [])
@@ -228,23 +282,40 @@ async def responses(request: Request):
     pipe, body = Pipeline(request), await request.json()
     spec = await pipe.resolve(str(body.get("model") or ""))
     _text, urls = _flatten(body.get("input") or [], "input_image")
+    if urls:
+        urls = await media_refs(pipe.session, pipe.config.api_base, pipe.config.meta_base,
+                                pipe.key, urls)
+    image_tool = next((t for t in (body.get("tools") or []) if isinstance(t, dict)
+                       and t.get("type") == "image_generation"), None)
     tools = [t.get("type") for t in (body.get("tools") or []) if isinstance(t, dict)]
     wants_image = "image_generation" in tools or spec.modality == "image"
     prompt_parts = [str(p.get("text")) for m in (body.get("input") or []) if isinstance(m, dict)
                     for p in (m.get("content") or [])
                     if isinstance(p, dict) and p.get("type") in ("input_text", "text")]
     fields = {"prompt": "\n".join(prompt_parts)}
+    if image_tool:
+        for name in ("quality", "background"):
+            if image_tool.get(name) is not None:
+                fields[name] = image_tool[name]
+        if image_tool.get("size") is not None:
+            fields["size"] = image_tool["size"]
+    _size_hints(spec, fields)
     data = await pipe.run_task(spec, fields, {"images": urls} if urls else None)
-    if wants_image:
-        answer = " ".join(f"![image]({u})" for u in await pipe.images(data))
-    else:
-        answer = _answer(data)
+    image_urls = await pipe.images(data) if wants_image else []
     if body.get("stream"):
+        answer = " ".join(f"![image]({u})" for u in image_urls) if image_urls else _answer(data)
         events = [{"type": "response.output_text.delta", "delta": answer}] if answer else []
         events.append({"type": "response.output_text.done", "text": answer})
         return _sse(events)
+    if image_tool and image_urls:
+        output = [{"id": f"ig_{i}", "type": "image_generation_call", "status": "completed",
+                   "result": base64.b64encode(await pipe.download(u)).decode()}
+                  for i, u in enumerate(image_urls)]
+    else:
+        answer = " ".join(f"![image]({u})" for u in image_urls) if image_urls else _answer(data)
+        output = [{"type": "message", "content": [{"type": "output_text", "text": answer}]}]
     return {"id": _cid("resp", data), "object": "response", "status": "completed",
-            "output": [{"type": "message", "content": [{"type": "output_text", "text": answer}]}]}
+            "output": output}
 
 
 @router.post("/v1/videos/generations")
@@ -283,6 +354,24 @@ async def videos_generations(request: Request):
 @router.post("/v1/videos")
 async def videos_create(request: Request):
     pipe = Pipeline(request)
+    if "application/json" in (request.headers.get("content-type") or ""):
+        body = await request.json()
+        spec = await pipe.resolve(str(body.get("model") or ""))
+        fields = {k: v for k, v in body.items()
+                  if k not in ("first_frame", "last_frame", "images", "videos", "audios")}
+        _size_hints(spec, fields)
+        media: dict[str, list[str]] = {}
+        for key in ("first_frame", "last_frame", "images", "videos", "audios"):
+            value = body.get(key)
+            if value is None:
+                continue
+            urls = await media_refs(pipe.session, pipe.config.api_base, pipe.config.meta_base,
+                                    pipe.key, value)
+            if urls:
+                media[key] = urls
+        rid = await _create_video(pipe, spec, fields, media)
+        return {"id": rid, "video_id": rid, "status": "pending",
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     form = await request.form()
     spec = await pipe.resolve(str(form.get("model") or ""))
     fields = {name: str(form[name]) for name in
@@ -309,7 +398,7 @@ async def videos_create(request: Request):
                 if url not in bucket_urls:
                     bucket_urls.append(url)
     rid = await _create_video(pipe, spec, fields, media)
-    return {"id": rid, "status": "pending",
+    return {"id": rid, "video_id": rid, "status": "pending",
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
 
@@ -354,7 +443,8 @@ async def audio_speech(request: Request):
     spec = await pipe.resolve(str(body.get("model") or ""))
     fields = {name: body[name] for name in
               ("input", "prompt", "voice", "speed", "response_format", "language",
-               "instructions", "negative_prompt", "seed", "max_tokens")
+               "instructions", "negative_prompt", "seed", "max_tokens",
+               "ref_audios", "ref_text")
               if body.get(name) is not None}
     fmt = str(body.get("response_format") or "mp3").lower()
     data = await pipe.run_task(spec, fields, {})
