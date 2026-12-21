@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -87,10 +88,12 @@ def bearer_key(request) -> str:
 
 
 async def remote_json(session: aiohttp.ClientSession, method: str, url: str, key: str, *,
-                      params: dict | None = None, json_body: Any | None = None,
-                      timeout: aiohttp.ClientTimeout = _TIMEOUT) -> dict:
+                       params: dict | None = None, json_body: Any | None = None,
+                       timeout: aiohttp.ClientTimeout = _TIMEOUT,
+                       headers: dict | None = None) -> dict:
     try:
-        async with session.request(method, url, headers={"Authorization": f"Bearer {key}"},
+        async with session.request(method, url, headers={"Authorization": f"Bearer {key}",
+                                                         **(headers or {})},
                                    params=params, json=json_body, timeout=timeout) as resp:
             raw = await resp.read()
         payload = json.loads(raw)
@@ -342,7 +345,8 @@ def _probe(protocol: str, spec: EndpointSpec) -> tuple[dict, dict | None]:
         return fields, _PROBE_MEDIA_ALL
     if spec.category == "Text to Speech":
         return {"input": "x", "voice": "alloy" if protocol == "openai" else "x",
-                "speed": 1, "response_format": "mp3"}, None
+                "speed": 1, "response_format": "mp3", "instructions": "x"}, \
+            {"audios": ["https://probe.invalid/a.wav"]}
     return {"language": "EN"}, {"audios": ["https://probe.invalid/a.wav"]}
 
 
@@ -492,6 +496,10 @@ RENAME: dict[str, str] = {
     "instructions": "ref_text",
     "system": "system_prompt",
     "voice": "voice_name",
+    "first_frame": "first_frame_url",
+    "last_frame": "last_frame_url",
+    "size": "image_size",
+    "input": "prompt",
 }
 
 
@@ -542,14 +550,83 @@ def _field_type(key: str) -> str:
     return mapping.get(key, key)
 
 
+def _collect_media_ref(item: Any, out: list[str]) -> None:
+    url = item.get("url") if isinstance(item, dict) else item
+    if isinstance(item, dict) and not url:
+        nested = item.get("image_url") or item.get("video_url") or item.get("audio_url") or {}
+        url = nested.get("url") if isinstance(nested, dict) else None
+    if isinstance(url, str) and url:
+        out.append(url)
+
+
+async def media_url(session: aiohttp.ClientSession, api_base: str, meta_base: str,
+                    key: str, url: str) -> str:
+    """Pass through remote URLs; upload data: URLs to the OSS input store."""
+    url = str(url)
+    if not url.startswith("data:"):
+        return url
+    header, _, data = url.partition(",")
+    blob = base64.b64decode(data)
+    mime = header[5:].split(";")[0] or "application/octet-stream"
+    ext = {"image/png": ".png", "image/jpeg": ".jpg",
+           "image/webp": ".webp", "image/gif": ".gif",
+           "video/mp4": ".mp4", "video/webm": ".webm",
+           "video/quicktime": ".mov", "audio/mpeg": ".mp3",
+           "audio/wav": ".wav", "audio/flac": ".flac",
+           "audio/mp4": ".m4a", "audio/aac": ".aac",
+           "audio/ogg": ".ogg"}.get(mime, ".bin")
+    return await upload_bytes(session, api_base, meta_base, key, blob, f"ref{ext}")
+
+
+async def media_refs(session: aiohttp.ClientSession, api_base: str, meta_base: str,
+                     key: str, values: Any) -> list[str]:
+    """Normalize str / {url} / nested {image_url:{url}} references (incl. data: URLs)."""
+    raw: list[str] = []
+    for item in values if isinstance(values, list) else ([] if values is None else [values]):
+        _collect_media_ref(item, raw)
+    return [await media_url(session, api_base, meta_base, key, u) for u in raw]
+
+
+_SIZE_RE = re.compile(r"^\s*(\d+)\s*[x×*]\s*(\d+)\s*$", re.IGNORECASE)
+_COMMON_RATIOS = ("1:1", "16:9", "9:16", "4:3", "3:4", "2:3", "3:2", "1:2", "2:1",
+                  "21:9", "9:21", "1:4", "4:1", "4:5", "5:4", "1:8", "8:1")
+
+
+def size_fields(size: Any) -> dict[str, str]:
+    """Derive aspect_ratio/resolution tokens from a pixel size ("1280x720")
+    or pass through resolution tokens ("1K", "1080p")."""
+    text = str(size or "").strip()
+    if not text:
+        return {}
+    match = _SIZE_RE.match(text)
+    if not match:
+        return {"resolution": text}
+    width, height = int(match.group(1)), int(match.group(2))
+    if width <= 0 or height <= 0:
+        return {}
+    target = width / height
+    aspect_ratio = min(
+        _COMMON_RATIOS,
+        key=lambda r: abs(int(r.split(":")[0]) / int(r.split(":")[1]) - target))
+    edge = max(width, height)
+    resolution = "512" if edge <= 768 else "1K" if edge <= 1536 else \
+        "2K" if edge <= 3072 else "4K"
+    return {"aspect_ratio": aspect_ratio, "resolution": resolution}
+
+
 def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
     prop = spec.properties.get(key) or {}
     enum = {v for v in (prop.get("enum") or ((prop.get("x-field-options") or {}).get("values") or [])) if v != ""}
     if enum and value not in enum:
-        fallback = _default(spec, key)
-        logger.info("{}: {}={!r} not allowed (allowed: {}); using {!r}",
-                    spec.endpoint, key, value, sorted(enum, key=str)[:8], fallback)
-        value = fallback
+        if isinstance(value, str):
+            hit = next((v for v in enum if isinstance(v, str) and v.lower() == value.lower()), None)
+            if hit is not None:
+                value = hit
+        if value not in enum:
+            fallback = _default(spec, key)
+            logger.info("{}: {}={!r} not allowed (allowed: {}); using {!r}",
+                        spec.endpoint, key, value, sorted(enum, key=str)[:8], fallback)
+            value = fallback
     if prop.get("type") == "array" and isinstance(value, str):
         value = [value]
     if prop.get("type") == "boolean" and isinstance(value, str):
@@ -558,6 +635,15 @@ def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> 
         number = _to_number(value)
         if number is not None:
             value = number
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        options = prop.get("x-field-options") or {}
+        lo, hi = options.get("min", prop.get("minimum")), options.get("max", prop.get("maximum"))
+        if isinstance(lo, (int, float)) and value < lo:
+            value = lo
+        if isinstance(hi, (int, float)) and value > hi:
+            value = hi
+        if prop.get("type") == "integer" and isinstance(value, float) and value.is_integer():
+            value = int(value)
     params[key] = value
 
 

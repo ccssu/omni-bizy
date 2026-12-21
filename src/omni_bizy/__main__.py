@@ -27,7 +27,7 @@ def main(argv=None) -> int:
         config.host = parsed.host
     config.port = parsed.port
     logger.remove()
-    logger.add(sys.stderr, level="INFO", format="{time} {level} {message}")
+    logger.add(sys.stderr, level="DEBUG", format="{time} {level} {message}")
     print(f"omni-bizy on http://{config.host}:{config.port} — healthz /healthz", flush=True)
     uvicorn.run(create_app(config), host=config.host, port=config.port, log_level="info")
     return 0
