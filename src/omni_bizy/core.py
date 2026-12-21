@@ -471,39 +471,22 @@ class Registry:
 
 _WXH = re.compile(r"^\s*(\d{2,5})\s*[xX×]\s*(\d{2,5})\s*$")
 
-# 字段对应配置表：源字段(可带层级 xxxx.xxxx) -> 可选目标字段(可带层级)
-# 转发时逐项扫描请求参数，一一映射到首个 schema 中存在的目标字段。
-FIELD_MAP: dict[str, tuple[str, ...]] = {
-    "prompt": ("prompt", "input", "text"),
-    "input": ("input", "prompt", "text"),
-    "negative_prompt": ("negative_prompt",),
-    "seed": ("seed",),
-    "steps": ("steps",),
-    "guidance_scale": ("guidance_scale", "cfg"),
-    "max_tokens": ("max_tokens",),
-    "temperature": ("temperature",),
-    "speed": ("speed",),
-    "duration": ("duration",),
-    "seconds": ("duration",),
-    "language": ("language",),
-    "response_format": ("response_format", "output_format"),
-    "instructions": ("instructions", "ref_text"),
-    "system": ("system_prompt", "system"),
-    "voice": ("voice", "voice_name"),
-    "n": ("batch_size", "num_images", "n"),
-    "count": ("batch_size", "num_images", "n"),
-    "num_images": ("batch_size", "num_images", "n"),
-    "batch_size": ("batch_size", "num_images", "n"),
-    "resolution_name": ("resolution", "image_size", "image_sizes"),
-    "resolution": ("resolution", "image_size", "image_sizes"),
-    "ratio": ("aspect_ratio", "ratio"),
-    "aspect_ratio": ("aspect_ratio", "ratio"),
-    "image": ("image_urls", "ref_images", "images"),
-    "images": ("image_urls", "ref_images", "images"),
-    "videos": ("ref_videos", "videos"),
-    "audios": ("ref_audios", "ref_video_audios", "audio_urls", "audios"),
-    "first_frame": ("first_frame_url", "first_frame_urls"),
-    "last_frame": ("last_frame_url", "last_frame_urls"),
+# 罕见重命名（秒->时长 等）；余下字段直接按模型 schema 同名映射。
+RENAME: dict[str, str] = {
+    "seconds": "duration",
+    "duration": "duration",
+    "ratio": "aspect_ratio",
+    "aspect_ratio": "aspect_ratio",
+    "resolution_name": "resolution",
+    "resolution": "resolution",
+    "instructions": "ref_text",
+    "system": "system_prompt",
+    "n": "batch_size",
+    "count": "batch_size",
+    "num_images": "batch_size",
+    "batch_size": "batch_size",
+    "generate_audio": "generate_audio",
+    "voice": "voice",
 }
 
 
@@ -525,17 +508,17 @@ def resolve_model(catalog: dict[str, EndpointSpec], model_id: str,
 def build_params(spec: EndpointSpec, fields: dict[str, Any],
                  media: dict[str, list[str]] | None = None) -> dict[str, Any]:
     params: dict[str, Any] = {}
+    for key, value in (fields or {}).items():
+        if value is not None:
+            _map_field(spec, key, value, params)
     for bucket, urls in (media or {}).items():
         urls = [u for u in (urls or []) if u]
         if urls:
             _map_field(spec, bucket, urls, params)
-    for key, value in (fields or {}).items():
-        if value is not None:
-            _map_field(spec, key, value, params)
     for name in sorted(spec.required):
         if _branch(params, name) in (None, "", []):
             _set(params, name, _default(spec, name))
-        elif _branch(params, name) in (None, "", []):
+        if _branch(params, name) in (None, "", []):
             raise GatewayError(f"model {spec.endpoint} requires {name!r} and no default exists;"
                                f" supply it in the request (doc: {spec.llms_url()})",
                                400, err_type="invalid_request_error")
@@ -543,18 +526,14 @@ def build_params(spec: EndpointSpec, fields: dict[str, Any],
 
 
 def _map_field(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
-    target = next((n for n in FIELD_MAP.get(key, (key,))
-                   if spec.properties.get(n) or "." in n), None)
-    if target is None:
-        target = next((n for n in spec.properties if n == key), None)
+    target = _schema_target(spec, key)
     if target is None:
         logger.debug("%s: field %r not in schema; dropped", spec.endpoint, key)
         return
-    _place(spec, target, value, params)
+    _place(spec, spec.properties.get(target) or {}, target, value, params)
 
 
-def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
-    prop = spec.properties.get(key) or {}
+def _place(spec: EndpointSpec, prop: dict, key: str, value: Any, params: dict[str, Any]) -> None:
     enum = {v for v in (prop.get("enum") or ((prop.get("x-field-options") or {}).get("values") or [])) if v != ""}
     if enum and value not in enum:
         fallback = _default(spec, key)
@@ -570,6 +549,28 @@ def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> 
         if number is not None:
             value = number
     _set(params, key, value)
+
+
+def _schema_target(spec: EndpointSpec, key: str) -> str | None:
+    # 模型 schema（spec.properties）为唯一事实来源；
+    # 先同名，再按 RENAME 别名，最后按 x-field-type 语义匹配。
+    if key in spec.properties:
+        return key
+    alias = RENAME.get(key)
+    if alias in spec.properties:
+        return alias
+    ftype = _field_type(key)
+    return next((n for n, p in spec.properties.items()
+                 if (p or {}).get("x-field-type") == ftype), None)
+
+
+def _field_type(key: str) -> str:
+    mapping = {
+        "images": "images", "image": "images", "first_frame": "images",
+        "last_frame": "images", "audios": "audios", "audio": "audios",
+        "first_frame_audio": "audios", "videos": "videos", "video": "videos",
+    }
+    return mapping.get(key, key)
 
 
 def _branch(root: dict, key: str) -> Any:
