@@ -181,6 +181,9 @@ async def synthesize(request: Request):
             fields["speed"] = float(audio_config["speakingRate"])
         if isinstance(audio_config.get("audioEncoding"), str):
             fields["response_format"] = str(audio_config["audioEncoding"]).lower()
+    for name in ("ref_audios", "ref_text"):
+        if body.get(name) is not None:
+            fields[name] = body[name]
     data = await pipe.run_task(spec, fields, {})
     url = first_output_url(data, "audios", "images")
     if not url:
