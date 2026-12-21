@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import hmac
 import json
-import logging
 import os
 import re
 import tempfile
@@ -15,8 +14,7 @@ from typing import Any, AsyncIterator
 
 import aiohttp
 import yaml
-
-logger = logging.getLogger("omni_bizy")
+from loguru import logger
 
 _OK_CODES = (20000, 20002)
 _TIMEOUT = aiohttp.ClientTimeout(total=120)
@@ -173,7 +171,7 @@ class ModelZooClient:
             data = await self.get_task(key, rid)
             status = str(data.get("status") or "")
             if status != last:
-                logger.info("task %s (%s) -> %s", rid, kind, status)
+                logger.info("task {} ({}) -> {}", rid, kind, status)
                 last = status
             if status == "Success":
                 return data
@@ -245,7 +243,7 @@ async def upload_bytes(session: aiohttp.ClientSession, api_base: str, meta_base:
                        key: str, blob: bytes, filename: str) -> str:
     token = await get_upload_token(session, api_base, key, filename)
     await oss_put(session, token, blob)
-    logger.info("uploaded %s (%d bytes) -> %s", filename, len(blob), token["file"]["object_key"])
+    logger.info("uploaded {} ({} bytes) -> {}", filename, len(blob), token["file"]["object_key"])
     return await meta_commit(session, meta_base, key, filename, token)
 
 
@@ -289,7 +287,7 @@ async def upload_file(session: aiohttp.ClientSession, api_base: str, meta_base: 
     if use_cache:
         hit = cache.lookup(sha)
         if hit:
-            logger.info("cache hit %s -> %s", name, hit)
+            logger.info("cache hit {} -> {}", name, hit)
             return hit
     url = await upload_bytes(session, api_base, meta_base, key, blob, name)
     if use_cache:
@@ -416,7 +414,7 @@ class Registry:
                 return stale
             self._catalog, self._fetched_at = catalog, time.monotonic()
             self._write_disk(catalog)
-            logger.info("catalog updated: %d exposed endpoints", len(catalog))
+            logger.info("catalog updated: {} exposed endpoints", len(catalog))
             return catalog
 
     async def _fetch(self, key: str) -> str:
@@ -466,7 +464,7 @@ class Registry:
                 json.dump(payload, fp)
             os.replace(self._disk_path + ".tmp", self._disk_path)
         except OSError:
-            logger.warning("catalog disk cache write failed", exc_info=True)
+            logger.opt(exception=True).warning("catalog disk cache write failed")
 
 
 def resolve_model(catalog: dict[str, EndpointSpec], model_id: str,
@@ -520,7 +518,7 @@ def build_params(spec: EndpointSpec, fields: dict[str, Any],
 def _map_field(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> None:
     target = _schema_target(spec, key)
     if target is None:
-        logger.debug("%s: field %r not in schema; dropped", spec.endpoint, key)
+        logger.debug("{}: field {!r} not in schema; dropped", spec.endpoint, key)
         return
     _place(spec, target, value, params)
 
@@ -549,7 +547,7 @@ def _place(spec: EndpointSpec, key: str, value: Any, params: dict[str, Any]) -> 
     enum = {v for v in (prop.get("enum") or ((prop.get("x-field-options") or {}).get("values") or [])) if v != ""}
     if enum and value not in enum:
         fallback = _default(spec, key)
-        logger.info("%s: %s=%r not allowed (allowed: %s); using %r",
+        logger.info("{}: {}={!r} not allowed (allowed: {}); using {!r}",
                     spec.endpoint, key, value, sorted(enum, key=str)[:8], fallback)
         value = fallback
     if prop.get("type") == "array" and isinstance(value, str):
